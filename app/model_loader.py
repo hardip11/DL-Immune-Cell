@@ -1,7 +1,16 @@
 # app/model_loader.py
+import json
 import torch
 import torch.nn as nn
 from typing import Dict
+
+# Shared names for the MLflow Model Registry. Both train_pipeline.py
+# (which registers new versions) and main.py (which serves whichever
+# version is currently aliased "champion") import these from here, so
+# the names can never drift apart between training and serving.
+REGISTERED_AUTOENCODER_NAME = "immune-cell-autoencoder"
+REGISTERED_CLASSIFIER_NAME = "immune-cell-classifier"
+CHAMPION_ALIAS = "champion"
 
 class Autoencoder(nn.Module):
     """
@@ -51,16 +60,23 @@ class CellClassifier(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.network(x)
 
-# Strongly typed mapping dictionary for inference payloads
-LABEL_MAPPING: Dict[int, str] = {
-    0: "CD14+ Monocyte", 
-    1: "Dendritic", 
-    2: "CD56+ NK", 
-    3: "CD4+/CD25 T Reg", 
-    4: "CD19+ B", 
-    5: "CD8+ Cytotoxic T",
-    6: "CD4+/CD45RO+ Memory", 
-    7: "CD8+/CD45RA+ Naive Cytotoxic",
-    8: "CD34+", 
-    9: "CD4+/CD45RA+/CD25- Naive T"
-}
+# This is the fix for the label mismatch bug from earlier. There is no
+# hardcoded LABEL_MAPPING here anymore. The label order that LabelEncoder
+# assigns depends on the alphabetical sort of whatever strings are in
+# THIS run's labels.csv, so the only correct source for that order is
+# the config file train_pipeline.py saves right next to the weights.
+def load_model_config(config_path: str) -> dict:
+    """
+    Loads the model_config.json artifact that train_pipeline.py writes
+    after training. Contains num_classes, input_dim, latent_dim, and
+    the label_mapping (index -> cell type name) taken directly from
+    encoder.classes_, so it always matches the weights it ships with.
+    """
+    with open(config_path, "r") as f:
+        config = json.load(f)
+    # JSON object keys are always strings, even if they started as ints,
+    # so we convert them back since predicted_idx.item() gives us an int.
+    config["label_mapping"] = {
+        int(idx): name for idx, name in config["label_mapping"].items()
+    }
+    return config
